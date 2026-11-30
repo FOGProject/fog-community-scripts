@@ -363,6 +363,34 @@ if [[ -n $weblink ]]; then
     linkVersioned "$webroot" "${webroot}/fog"
 fi
 
+# Drop FOG's cached class file lists, as installfog.sh does on every install.
+#
+# FOG maps each class name to its file and caches that map for 300 seconds in
+# <FOG_BASE_DIR>/cache: srcmap.*.json for core's src/ tree, pluginsrc.*.json
+# for the plugins, and the older filelist.*.json. A deploy that adds a class
+# within 300 seconds of the last rebuild is served the OLD map, so the new
+# class "does not exist" and its page or route answers 500. A deploy that
+# removes a class leaves a map pointing at a file that is gone. Both look
+# like a broken branch and are not.
+#
+# Only these three lists. The same directory holds the settings-cache flush
+# signal, which must survive, exactly as the installer leaves it.
+#
+# The directory comes from the DEPLOYED commons/fogpaths.php: the rsync above
+# excludes that file, so it still holds the install's real FOG_BASE_DIR.
+clearClassFileLists() {
+    local basedir
+    # sudo: the deployed tree belongs to the web user, and outside DEVMODE
+    # this user cannot read it.
+    basedir=$(sudo sed -n "s/^define('FOG_BASE_DIR', '\(.*\)');\$/\1/p" \
+        "${webroot}/commons/fogpaths.php" 2>/dev/null | head -n 1) || basedir=''
+    basedir=${basedir:-/opt/fog}
+    sudo rm -f "${basedir}"/cache/srcmap.*.json \
+        "${basedir}"/cache/pluginsrc.*.json \
+        "${basedir}"/cache/filelist.*.json
+}
+clearClassFileLists
+
 # Reload so opcache does not keep serving the previous copy of changed files.
 for svc in nginx httpd apache2 php-fpm; do
     systemctl is-active --quiet "$svc" 2>/dev/null && sudo systemctl restart "$svc"
