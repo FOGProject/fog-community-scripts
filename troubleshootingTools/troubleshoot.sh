@@ -10,6 +10,19 @@ logfile="FOGtroubleshoot.log"
 if [ -f $logfile ]; then
 	rm $logfile
 fi
+# FOG 1.6 runs image and snapin replication inside FOGSyncReplicator. FOG 1.5
+# still has FOGImageReplicator and FOGSnapinReplicator. Name a replicator only
+# when its unit or init script exists, so neither version reports a daemon it
+# never had.
+replicators="";
+for daemon in FOGSyncReplicator FOGSnapinReplicator FOGImageReplicator; do
+	for daemonfile in /etc/systemd/system/$daemon.service /usr/lib/systemd/system/$daemon.service /lib/systemd/system/$daemon.service /etc/init.d/$daemon; do
+		if [ -f "$daemonfile" ]; then
+			replicators="$replicators $daemon";
+			break;
+		fi
+	done
+done
 #argument 1 is the logfile name
 getStatus() {
 	i=1;
@@ -17,8 +30,8 @@ getStatus() {
 		RHVER=`rpm -qa | grep release | xargs rpm -q --queryformat '%{VERSION}' | cut -c -1`;
 	fi
 	if [ "`echo $RHVER`" -gt 6 ]; then
-		services="xinetd rpcbind nfs-server vsftpd firewalld FOGMulticastManager FOGSnapinReplicator FOGImageReplicator FOGScheduler";
-		nicename="TFTP RPCBind NFS FTP Firewall FOGMulticastManager FOGSnapinReplicator FOGImageReplicator FOGScheduler";
+		services="xinetd rpcbind nfs-server vsftpd firewalld FOGMulticastManager$replicators FOGScheduler";
+		nicename="TFTP RPCBind NFS FTP Firewall FOGMulticastManager$replicators FOGScheduler";
 		for service in $services; do
 			niceval=`echo $nicename|awk '{print $'$i'}' |sed 's/_/ /'`;
 			echo "----------------------$niceval status below" >> $1
@@ -26,8 +39,8 @@ getStatus() {
 			i=`expr $i '+' 1`;
 		done
 	else
-		services="xinetd rpcbind nfs vsftpd iptables FOGMulticastManager FOGSnapinReplicator FOGImageReplicator FOGScheduler";
-		nicename="TFTP RPCBind NFS FTP Firewall FOGMulticastManager FOGSnapinReplicator FOGImageReplicator FOGScheduler";
+		services="xinetd rpcbind nfs vsftpd iptables FOGMulticastManager$replicators FOGScheduler";
+		nicename="TFTP RPCBind NFS FTP Firewall FOGMulticastManager$replicators FOGScheduler";
 		for service in $services; do
 			niceval=`echo $nicename|awk '{print $'$i'}' |sed 's/_/ /'`;
 			echo "----------------------$niceval status below" >> $1
