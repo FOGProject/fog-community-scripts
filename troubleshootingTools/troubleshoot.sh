@@ -29,7 +29,9 @@ getStatus() {
 	if [ ! -z "`echo $linuxReleaseName | grep -Ei 'Fedora|Redhat|CentOS|Mageia'`" ]; then
 		RHVER=`rpm -qa | grep release | xargs rpm -q --queryformat '%{VERSION}' | cut -c -1`;
 	fi
-	if [ "`echo $RHVER`" -gt 6 ]; then
+	# RHVER is empty on a distro that is not Red Hat-family. Default it to 0 so
+	# the test takes the else branch without an "integer expression" error.
+	if [ "${RHVER:-0}" -gt 6 ]; then
 		services="xinetd rpcbind nfs-server vsftpd firewalld FOGMulticastManager$replicators FOGScheduler";
 		nicename="TFTP RPCBind NFS FTP Firewall FOGMulticastManager$replicators FOGScheduler";
 		for service in $services; do
