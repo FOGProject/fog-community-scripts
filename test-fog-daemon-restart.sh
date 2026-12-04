@@ -136,11 +136,11 @@ check() {
 
 # The normal case: a full FOG install, everything running.
 full='FOGFileDeleter.service loaded active running FOG File Deleter
-FOGImageReplicator.service loaded active running FOG Image Replicator
+FOGSyncReplicator.service loaded active running FOG Sync Replicator
 FOGMulticastManager.service loaded active running FOG Multicast Manager'
 runWith "$full"
 check "$got" \
-    "systemctl restart FOGFileDeleter.service FOGImageReplicator.service FOGMulticastManager.service" \
+    "systemctl restart FOGFileDeleter.service FOGSyncReplicator.service FOGMulticastManager.service" \
     "every running FOG daemon is restarted, in one call"
 
 # One call, not one per unit: ten sequential restarts is ten windows in which
@@ -151,26 +151,26 @@ check "$(wc -l < <(printf '%s\n' "$got"))" "1" \
 
 # A storage node runs a couple of these and not the rest. Whatever systemd
 # reports is what gets restarted -- the list is never assumed.
-runWith 'FOGImageReplicator.service loaded active running FOG Image Replicator
-FOGSnapinReplicator.service loaded active running FOG Snapin Replicator'
+runWith 'FOGSyncReplicator.service loaded active running FOG Sync Replicator
+FOGPingHosts.service loaded active running FOG Ping Hosts'
 check "$got" \
-    "systemctl restart FOGImageReplicator.service FOGSnapinReplicator.service" \
+    "systemctl restart FOGSyncReplicator.service FOGPingHosts.service" \
     "a partial fleet restarts exactly what is running"
 
 # A daemon FOG has not shipped yet. The list comes from systemd precisely so
 # that adding one needs no edit here or in the deploy script.
-runWith 'FOGImageReplicator.service loaded active running FOG Image Replicator
+runWith 'FOGSyncReplicator.service loaded active running FOG Sync Replicator
 FOGSomethingNew.service loaded active running Not Written Yet'
 check "$got" \
-    "systemctl restart FOGImageReplicator.service FOGSomethingNew.service" \
+    "systemctl restart FOGSyncReplicator.service FOGSomethingNew.service" \
     "a daemon added later is covered without editing a list"
 
 # A daemon an admin has deliberately stopped. This restarts what is RUNNING;
 # it is not a way to start things back up behind someone's back.
-runWith 'FOGImageReplicator.service loaded active   running FOG Image Replicator
+runWith 'FOGSyncReplicator.service loaded active   running FOG Sync Replicator
 FOGMulticastManager.service loaded inactive dead    FOG Multicast Manager'
 check "$got" \
-    "systemctl restart FOGImageReplicator.service" \
+    "systemctl restart FOGSyncReplicator.service" \
     "an inactive daemon is left stopped"
 
 # A listing whose last line has no trailing newline. systemctl terminates its
@@ -180,7 +180,7 @@ check "$got" \
 # first run, and it stays pinned.
 runWith "$full" 0
 check "$got" \
-    "systemctl restart FOGFileDeleter.service FOGImageReplicator.service FOGMulticastManager.service" \
+    "systemctl restart FOGFileDeleter.service FOGSyncReplicator.service FOGMulticastManager.service" \
     "the last unit survives output with no trailing newline"
 
 # Nothing running -- a web-only box, or a first deploy before installfog.sh has
