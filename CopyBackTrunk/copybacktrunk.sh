@@ -287,8 +287,10 @@ fi
 sudo rsync -a --no-links -heP --delete "${excludes[@]}" \
     "$path/packages/web/" "$webroot"
 
-# Not shipped to a live server; it is the installer's holding page.
-sudo rm -rf "${webroot}/maintenance"
+# maintenance/ stays. It used to be the installer's holding page and was
+# removed here. Since FOGProject/fogproject#2529 it holds the command-line
+# scripts the installer runs (create_update_node.php, import_fos_scripts.php),
+# and installfog.sh no longer removes it either.
 
 # Where the generated config goes in the tree being deployed.
 #
