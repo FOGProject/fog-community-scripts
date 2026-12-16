@@ -8,17 +8,29 @@
 # The config used to be a copy of the file the installer wrote, so a deploy of a
 # newer tree carried an older template (a missing define is a fatal at runtime,
 # not at deploy). A tree that defines writeFogConfig() now generates its own
-# config. That is only safe if four things hold, and none of them is visible at
+# config. That is only safe if these things hold, and none of them is visible at
 # runtime:
 #   - the generated path is used when the tree has the function;
 #   - an older tree falls back to the copy and says so;
 #   - a configpath the caller names always wins;
-#   - the install token already deployed is passed through, not rotated.
+#   - a settings file the deploy cannot read falls back to the copy BEFORE the
+#     rsync, with a warning;
+#   - the install token already deployed is passed through, not rotated, and so
+#     are the inputs the settings file does not carry (tftpdirdst, snapindir,
+#     storageLocationCapture);
+#   - an old-format settings file and a multi-line server address still give a
+#     config with the database values and one host;
+#   - a generated config that would empty a constant the deployed one sets is
+#     refused, and the deployed config stays;
+#   - deploySchema reads a token that a generated config defines in its
+#     constructor.
 #
 # The blocks under test are extracted from copybacktrunk.sh by their own
 # anchors, not restated. The tree is a fixture whose writeFogConfig() writes a
-# marker with the token it was given. Every value is fake. sudo is stubbed to a
-# passthrough; nothing here needs root or touches a real webroot.
+# small Config class from the variables it is given. Every value is fake. sudo
+# is stubbed to run the command (minus -n); nothing here needs root or touches
+# a real webroot. Two cases also run the real writeFogConfig() of a fogproject
+# checkout (FOG_TREE, default below) and are skipped when it is absent.
 #
 # Usage: bash CopyBackTrunk/test-config-from-tree.sh
 # Exit 0 = pass, 1 = fail.
@@ -27,67 +39,142 @@ set -uo pipefail
 
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/copybacktrunk.sh"
 [[ -r $script ]] || { echo "FAIL: cannot read $script"; exit 1; }
+FOG_TREE=${FOG_TREE:-/home/telliott/fogproject-wt/config-writer}
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'chmod -R u+rwX "$work" 2>/dev/null; rm -rf "$work"' EXIT
 
-# The three pieces, in script order: the source decision, the function, the
-# install step.
+# The pieces, in script order: the source decision, the function, the install
+# step, and the schema token reader.
 source_block=$work/source.sh
 func_block=$work/func.sh
 install_block=$work/install.sh
+token_block=$work/token.sh
 awk '/^# BEGIN config-source$/ { on = 1; next } /^# END config-source$/ { on = 0 } on' \
     "$script" > "$source_block"
 awk '/^generateConfig\(\) \{$/ { on = 1 } on { print } on && /^\}$/ { exit }' \
     "$script" > "$func_block"
 awk '/^# BEGIN config-install$/ { on = 1; next } /^# END config-install$/ { on = 0 } on' \
     "$script" > "$install_block"
-for b in "$source_block" "$func_block" "$install_block"; do
+awk '/^ *# BEGIN token-read$/ { on = 1; next } /^ *# END token-read$/ { on = 0 } on' \
+    "$script" > "$token_block"
+for b in "$source_block" "$func_block" "$install_block" "$token_block"; do
     [[ -s $b ]] || { echo "FAIL: a block was not found in $script ($(basename "$b"))"; exit 1; }
 done
 
 failures=0
+cases=0
+skipped=0
 note() { echo "FAIL: $*"; failures=$((failures + 1)); }
+casedone() { cases=$((cases + 1)); }
 
-# $1 = label, $2 = "yes" if the tree defines writeFogConfig, $3 = configpath
-# ("" = not named), $4 = where the deployed config sits relative to the
-# webroot ("" = none deployed)
-run_case() {
-    local label=$1 hasfn=$2 named=$3 deployed=$4
-    local root=$work/$label
-    mkdir -p "$root/tree/lib/common" "$root/webroot/commons"
-    if [[ $hasfn == yes ]]; then
-        # The fake writes the token it was handed, so the test can read it back.
-        printf '%s\n' 'writeFogConfig() { echo "GENERATED token=$2" > "$1"; }' \
-            > "$root/tree/lib/common/functions.sh"
-    else
-        printf '%s\n' 'someOtherFunction() { :; }' > "$root/tree/lib/common/functions.sh"
-    fi
-    echo "DB_host=fixture-host" > "$root/fogsettings"
-    echo "<?php class Config { /* named template */ }" > "$root/named.php"
-    if [[ -n $deployed ]]; then
-        mkdir -p "$root/webroot/$(dirname "$deployed")"
-        cat > "$root/webroot/$deployed" <<'PHP'
+# The fixture functions.sh. writeFogConfig writes a real Config class, so the
+# generated file parses and the script's own PHP readers work on it. The
+# migrate/normalize fakes do what the real ones do for the keys used here.
+fake_functions() {
+    cat <<'FN'
+migrateDeprecatedKeys() {
+    [[ -z ${DB_name} ]] && DB_name="$mysqldbname"
+    [[ -z ${DB_host} ]] && DB_host="$snmysqlhost"
+    return 0
+}
+normalizeIpAddress() {
+    NET_fog_server_ip=$(echo ${NET_fog_server_ip} | awk '{print $1}')
+}
+writeFogConfig() {
+    cat > "$1" <<PHP
 <?php
 class Config {
-    public function __construct() { define('FOG_SCHEMA_INSTALL_TOKEN', 'faketoken123'); }
+    public function __construct() {
+        global \$node;
+        define('DATABASE_HOST', '${DB_host}');
+        define('DATABASE_NAME', '${DB_name}');
+        define('FOG_SCHEMA_INSTALL_TOKEN', '$2');
+        if (\$node == 'schema') {
+            define('TFTP_HOST', '${NET_fog_server_ip}');
+            define('TFTP_ROOT_DIR', '${tftpdirdst}');
+            define('SNAPINDIR', '${snapindir}/');
+            define('STORAGE_DATADIR_CAPTURE', '${storageLocationCapture}');
+            define('TFTP_PXE_KERNEL_DIR', '${webdirdest}');
+        }
+    }
 }
 PHP
+}
+FN
+}
+
+# A deployed config. $2 = extra defines for the constructor.
+deployed_config() {
+    cat <<PHP
+<?php
+class Config {
+    public function __construct() {
+        global \$node;
+        define('DATABASE_HOST', 'oldhost');
+        define('DATABASE_NAME', 'oldname');
+        define('FOG_SCHEMA_INSTALL_TOKEN', 'faketoken123');
+        ${1:-}
+    }
+}
+PHP
+}
+
+# Read one constant from a config file, after new Config() with node=schema.
+# Prints the value (fake data only).
+phpconst() {
+    php -d display_errors=0 -r '
+        $node = "schema";
+        require $argv[1];
+        new Config();
+        echo defined($argv[2]) ? constant($argv[2]) : "<undef>";
+    ' "$1" "$2" 2>/dev/null
+}
+
+# run_case <label>. Inputs, as variables set by the caller (reset after):
+#   FN        fake | real | none      the tree's functions.sh
+#   NAMED     1 if configpath is named
+#   DEPLOYED  config body to deploy ("" = none), at DEPLOYED_AT
+#   DEPLOYED_AT  path under the webroot (default commons/config.class.php)
+#   SETTINGS  the settings file text
+#   UNREADABLE 1 = chmod the settings file to 000
+#   FOGDIR_COPY 1 = the fake /opt/fog has a config.class.php to copy
+run_case() {
+    local label=$1
+    local root=$work/$label
+    mkdir -p "$root/tree/lib/common" "$root/webroot/commons" "$root/optfog"
+    case ${FN:-fake} in
+        fake) fake_functions > "$root/tree/lib/common/functions.sh" ;;
+        real) cp "$FOG_TREE/lib/common/functions.sh" "$root/tree/lib/common/functions.sh" ;;
+        none) printf '%s\n' 'someOtherFunction() { :; }' > "$root/tree/lib/common/functions.sh" ;;
+    esac
+    printf '%s\n' "${SETTINGS:-DB_host=fixture-host
+DB_name=fixture-db}" > "$root/fogsettings"
+    [[ ${UNREADABLE:-0} -eq 1 ]] && chmod 000 "$root/fogsettings"
+    echo "<?php class Config { /* named template */ }" > "$root/named.php"
+    [[ ${FOGDIR_COPY:-0} -eq 1 ]] \
+        && echo "<?php class Config { /* default template */ }" > "$root/optfog/config.class.php"
+    if [[ -n ${DEPLOYED:-} ]]; then
+        local at=${DEPLOYED_AT:-commons/config.class.php}
+        mkdir -p "$root/webroot/$(dirname "$at")"
+        printf '%s\n' "$DEPLOYED" > "$root/webroot/$at"
     fi
 
     (
         set -uo pipefail
-        sudo() { "$@"; }
+        sudo() { [[ ${1:-} == -n ]] && shift; "$@"; }
         path=$root/tree
+        [[ ${FN:-fake} == real ]] && path=$root/tree
         ver=""
         webroot=$root/webroot
         webuser=$(id -un)
         webgroup=$(id -gn)
         fogsettings=$root/fogsettings
+        fogdir=$root/optfog
         configdest="commons/config.class.php"
         configstale="lib/fog/config.class.php"
-        configpath=$named
-        [[ -n $named ]] && configpath=$root/named.php
+        configpath=""
+        [[ ${NAMED:-0} -eq 1 ]] && configpath=$root/named.php
         # shellcheck disable=SC1090
         source "$source_block"
         # shellcheck disable=SC1090
@@ -96,60 +183,210 @@ PHP
         source "$install_block"
     ) > "$root/out.txt" 2>&1
     echo $? > "$root/rc"
+    FN=fake NAMED=0 DEPLOYED="" DEPLOYED_AT="" SETTINGS="" UNREADABLE=0 FOGDIR_COPY=0
 }
 
-installed() { cat "$work/$1/webroot/commons/config.class.php" 2>/dev/null; }
+installed() { echo "$work/$1/webroot/commons/config.class.php"; }
+rc_of() { cat "$work/$1/rc"; }
+out_of() { cat "$work/$1/out.txt"; }
+left_over() { ls "$work/$1/webroot/commons/" | grep -q 'config.class.php\.'; }
 
 # 1. Generated, with the deployed token passed through.
-run_case gen yes "" commons/config.class.php
+DEPLOYED=$(deployed_config) run_case gen
 grep -q "^config: generated from $work/gen/tree (writeFogConfig)\$" "$work/gen/out.txt" \
-    || note "gen: missing the 'generated from' line: $(cat "$work/gen/out.txt")"
-[[ $(installed gen) == "GENERATED token=faketoken123" ]] \
-    || note "gen: expected the generated config with the deployed token, got: $(installed gen)"
-[[ $(cat "$work/gen/rc") -eq 0 ]] || note "gen: exited $(cat "$work/gen/rc")"
-ls "$work"/gen/webroot/commons/ | grep -q 'config.class.php\.' \
-    && note "gen: a temp file was left beside the config"
+    || note "gen: missing the 'generated from' line: $(out_of gen)"
+[[ $(phpconst "$(installed gen)" FOG_SCHEMA_INSTALL_TOKEN) == faketoken123 ]] \
+    || note "gen: expected the deployed token to be carried over"
+[[ $(rc_of gen) -eq 0 ]] || note "gen: exited $(rc_of gen): $(out_of gen)"
+left_over gen && note "gen: a temp file was left beside the config"
+casedone
 
-# 1b. No config deployed: a new token, 64 hex characters.
-run_case gen-fresh yes "" ""
-[[ $(installed gen-fresh) =~ ^GENERATED\ token=[0-9a-f]{64}$ ]] \
-    || note "gen-fresh: expected a new 64-hex token, got: $(installed gen-fresh)"
+# 1b. No config deployed: a new token, 64 hex characters; defaults used.
+run_case gen-fresh
+[[ $(phpconst "$(installed gen-fresh)" FOG_SCHEMA_INSTALL_TOKEN) =~ ^[0-9a-f]{64}$ ]] \
+    || note "gen-fresh: expected a new 64-hex token"
+[[ $(phpconst "$(installed gen-fresh)" TFTP_ROOT_DIR) == /tftpboot ]] \
+    || note "gen-fresh: expected the /tftpboot default for tftpdirdst, got $(phpconst "$(installed gen-fresh)" TFTP_ROOT_DIR)"
+[[ $(rc_of gen-fresh) -eq 0 ]] || note "gen-fresh: exited $(rc_of gen-fresh): $(out_of gen-fresh)"
+casedone
 
 # 1c. The token sits at the other layout's path: still carried over.
-run_case gen-stale yes "" lib/fog/config.class.php
-[[ $(installed gen-stale) == "GENERATED token=faketoken123" ]] \
-    || note "gen-stale: expected the token from lib/fog, got: $(installed gen-stale)"
+DEPLOYED=$(deployed_config) DEPLOYED_AT=lib/fog/config.class.php run_case gen-stale
+[[ $(phpconst "$(installed gen-stale)" FOG_SCHEMA_INSTALL_TOKEN) == faketoken123 ]] \
+    || note "gen-stale: expected the token from lib/fog"
+casedone
 
-# 2. An older tree, no configpath named: warning. The default configpath is
-# /opt/fog/..., which a test box has no business creating, so the run may exit
-# on "No configuration file"; the warning is printed before that either way.
-run_case old no "" commons/config.class.php
-grep -q "has no writeFogConfig -- installing .*, which may lag the installer template" "$work/old/out.txt" \
-    || note "old: missing the fallback warning: $(cat "$work/old/out.txt")"
+# 2. An older tree, no configpath named: warning, and the copy of the fake
+# /opt/fog file is installed. The real /opt/fog is never read.
+FN=none FOGDIR_COPY=1 run_case old
+grep -q "has no writeFogConfig -- installing $work/old/optfog/config.class.php, which may lag the installer template" "$work/old/out.txt" \
+    || note "old: missing the fallback warning: $(out_of old)"
 grep -q '^config: generated' "$work/old/out.txt" \
     && note "old: reported a generated config for a tree without writeFogConfig"
-grep -q GENERATED "$work/old/webroot/commons/config.class.php" \
-    && note "old: installed a generated config"
+[[ $(rc_of old) -eq 0 ]] || note "old: exited $(rc_of old): $(out_of old)"
+grep -q 'default template' "$(installed old)" 2>/dev/null \
+    || note "old: expected the fake /opt/fog config to be installed"
+casedone
+
+# 2b. An older tree and no config to copy: stops with the message, rc 1, and
+# nothing is installed.
+FN=none run_case old-missing
+[[ $(rc_of old-missing) -eq 1 ]] || note "old-missing: expected rc 1, got $(rc_of old-missing)"
+grep -q "No configuration file available" "$work/old-missing/out.txt" \
+    || note "old-missing: missing the 'No configuration file' line"
+casedone
 
 # 3. A configpath the caller names wins, even over a tree that has the function.
-run_case explicit yes named commons/config.class.php
-[[ $(installed explicit) == *"named template"* ]] \
-    || note "explicit: expected the named config to be copied, got: $(installed explicit)"
+NAMED=1 DEPLOYED=$(deployed_config) run_case explicit
+grep -q 'named template' "$(installed explicit)" \
+    || note "explicit: expected the named config to be copied"
 grep -qE '^config: ' "$work/explicit/out.txt" \
-    && note "explicit: printed a config line though configpath was named: $(cat "$work/explicit/out.txt")"
-[[ $(cat "$work/explicit/rc") -eq 0 ]] || note "explicit: exited $(cat "$work/explicit/rc")"
+    && note "explicit: printed a config line though configpath was named: $(out_of explicit)"
+[[ $(rc_of explicit) -eq 0 ]] || note "explicit: exited $(rc_of explicit)"
+casedone
 
 # 3b. Named, tree without the function: copied, and no warning.
-run_case explicit-old no named ""
-[[ $(installed explicit-old) == *"named template"* ]] \
+FN=none NAMED=1 run_case explicit-old
+grep -q 'named template' "$(installed explicit-old)" \
     || note "explicit-old: expected the named config to be copied"
 grep -q 'may lag' "$work/explicit-old/out.txt" \
     && note "explicit-old: warned though configpath was named"
+casedone
+
+# 4. A settings file the deploy cannot read: warning, copy path, decided in the
+# source block (so before the rsync). A root test user reads mode 000, so this
+# case cannot run there.
+if [[ $(id -u) -eq 0 ]]; then
+    echo "SKIP: unreadable cases need a non-root user"
+    skipped=$((skipped + 2))
+else
+    UNREADABLE=1 FOGDIR_COPY=1 run_case unreadable
+    grep -q "^config: cannot read $work/unreadable/fogsettings -- installing $work/unreadable/optfog/config.class.php\$" "$work/unreadable/out.txt" \
+        || note "unreadable: missing the warning: $(out_of unreadable)"
+    grep -q '^config: generated' "$work/unreadable/out.txt" \
+        && note "unreadable: still reported a generated config"
+    grep -q 'default template' "$(installed unreadable)" 2>/dev/null \
+        || note "unreadable: expected the copy to be installed"
+    [[ $(rc_of unreadable) -eq 0 ]] || note "unreadable: exited $(rc_of unreadable)"
+    casedone
+
+    # 4b. Unreadable and nothing to copy: the source block itself exits, so
+    # the install block never runs (no webroot write, hence before the rsync).
+    UNREADABLE=1 run_case unreadable-nocopy
+    [[ $(rc_of unreadable-nocopy) -eq 1 ]] || note "unreadable-nocopy: expected rc 1, got $(rc_of unreadable-nocopy)"
+    grep -q "No configuration file available" "$work/unreadable-nocopy/out.txt" \
+        || note "unreadable-nocopy: missing the 'No configuration file' line"
+    [[ -e $(installed unreadable-nocopy) ]] && note "unreadable-nocopy: wrote a config"
+    casedone
+fi
+
+# 5. An old-format settings file (pre-GH-1120 keys, and a webroot= that must
+# not reach this script): the generated config has the database values.
+SETTINGS="mysqldbname=oldfmt-db
+snmysqlhost=oldfmt-host
+webroot=/clobbered/by/settings/" run_case oldformat
+[[ $(phpconst "$(installed oldformat)" DATABASE_NAME) == oldfmt-db ]] \
+    || note "oldformat: DATABASE_NAME empty or wrong: $(out_of oldformat)"
+[[ $(phpconst "$(installed oldformat)" DATABASE_HOST) == oldfmt-host ]] \
+    || note "oldformat: DATABASE_HOST empty or wrong"
+[[ -e $(installed oldformat) ]] || note "oldformat: config not in the webroot"
+[[ -e /clobbered ]] && note "oldformat: a settings key reached the script's webroot"
+casedone
+
+# 6. A multi-line server address: one host in the generated config.
+SETTINGS="DB_host=fixture-host
+DB_name=fixture-db
+NET_fog_server_ip='10.0.0.5
+10.0.0.6'" run_case multiline
+[[ $(phpconst "$(installed multiline)" TFTP_HOST) == 10.0.0.5 ]] \
+    || note "multiline: expected the first address only, got: $(phpconst "$(installed multiline)" TFTP_HOST)"
+casedone
+
+# 7. The inputs the settings file lacks are carried forward from the deployed
+# config; webdirdest is derived from WEB_docroot, not carried.
+DEPLOYED=$(deployed_config "if (\$node == 'schema') {
+            define('TFTP_ROOT_DIR', '/fixture/tftp');
+            define('SNAPINDIR', '/fixture/snap/');
+            define('STORAGE_DATADIR_CAPTURE', '/fixture/cap');
+        }") \
+    SETTINGS="DB_host=fixture-host
+DB_name=fixture-db
+WEB_docroot=/fixture/www/" run_case carry
+c=$(installed carry)
+[[ $(phpconst "$c" TFTP_ROOT_DIR) == /fixture/tftp ]] || note "carry: tftpdirdst not carried: $(phpconst "$c" TFTP_ROOT_DIR)"
+[[ $(phpconst "$c" SNAPINDIR) == /fixture/snap/ ]] || note "carry: snapindir not carried: $(phpconst "$c" SNAPINDIR)"
+[[ $(phpconst "$c" STORAGE_DATADIR_CAPTURE) == /fixture/cap ]] || note "carry: storageLocationCapture not carried"
+[[ $(phpconst "$c" TFTP_PXE_KERNEL_DIR) == /fixture/www/fog/ ]] \
+    || note "carry: webdirdest not derived from WEB_docroot: $(phpconst "$c" TFTP_PXE_KERNEL_DIR)"
+casedone
+
+# 8. The empty-regression guard: the deployed config sets a constant the new
+# one would not. The deployed config stays; the run does not exit; with a copy
+# available (8b) the copy is installed instead.
+DEPLOYED=$(deployed_config "define('FIXTURE_KEEP', 'kept');") run_case guard
+grep -q "^config: generated config would empty FIXTURE_KEEP -- keeping the current config\$" "$work/guard/out.txt" \
+    || note "guard: missing the refusal line: $(out_of guard)"
+[[ $(phpconst "$(installed guard)" DATABASE_NAME) == oldname ]] \
+    || note "guard: the deployed config was replaced"
+[[ $(rc_of guard) -eq 0 ]] || note "guard: exited $(rc_of guard) -- it must not stop before chown"
+left_over guard && note "guard: a temp file was left beside the config"
+casedone
+
+DEPLOYED=$(deployed_config "define('FIXTURE_KEEP', 'kept');") FOGDIR_COPY=1 run_case guard-copy
+grep -q 'default template' "$(installed guard-copy)" \
+    || note "guard-copy: expected the copy to be installed after the guard tripped"
+[[ $(rc_of guard-copy) -eq 0 ]] || note "guard-copy: exited $(rc_of guard-copy)"
+casedone
+
+# 9. deploySchema's reader sees a token a generated config defines in its
+# constructor.
+mkdir -p "$work/tok/webroot/commons"
+deployed_config > "$work/tok/webroot/commons/config.class.php"
+tokenread=$(
+    set -uo pipefail
+    sudo() { [[ ${1:-} == -n ]] && shift; "$@"; }
+    webroot=$work/tok/webroot
+    configdest=commons/config.class.php
+    base=http://fixture page=/x
+    # shellcheck disable=SC1090
+    source "$token_block"
+    echo "rc=$? token=$FOG_TOKEN"
+)
+[[ $tokenread == "rc=0 token=faketoken123" ]] \
+    || note "token-read: expected the constructor-defined token, got: $tokenread"
+casedone
+
+# Real writeFogConfig and migrateDeprecatedKeys, from a fogproject checkout.
+if grep -q 'writeFogConfig()' "$FOG_TREE/lib/common/functions.sh" 2>/dev/null; then
+    # 10. Old-format keys through the REAL migrate.
+    FN=real SETTINGS="mysqldbname=realold-db
+snmysqlhost=realold-host
+snmysqluser=realuser
+webroot=/clobbered/by/settings/
+interface=fixture0" run_case real-oldformat
+    [[ $(phpconst "$(installed real-oldformat)" DATABASE_NAME) == realold-db ]] \
+        || note "real-oldformat: DATABASE_NAME empty: $(out_of real-oldformat)"
+    [[ $(phpconst "$(installed real-oldformat)" DATABASE_HOST) == realold-host ]] \
+        || note "real-oldformat: DATABASE_HOST empty"
+    casedone
+    # 11. A multi-line address through the REAL normalizeIpAddress.
+    FN=real SETTINGS="DB_host=fixture-host
+DB_name=fixture-db
+NET_interface=fixture0
+NET_fog_server_ip='10.0.0.5
+10.0.0.6'" run_case real-multiline
+    [[ $(phpconst "$(installed real-multiline)" TFTP_HOST) == 10.0.0.5 ]] \
+        || note "real-multiline: expected one host, got: $(phpconst "$(installed real-multiline)" TFTP_HOST)"
+    casedone
+else
+    echo "SKIP: no real writeFogConfig at $FOG_TREE (2 cases)"
+    skipped=$((skipped + 2))
+fi
 
 if [[ $failures -gt 0 ]]; then
     echo "$failures failure(s)"
     exit 1
 fi
-echo "config-from-tree: 7 cases pass"
+echo "config-from-tree: $cases cases pass ($skipped skipped)"
 echo "PASS"
 exit 0
