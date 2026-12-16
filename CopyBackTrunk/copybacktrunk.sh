@@ -426,10 +426,12 @@ generateConfig() {
     writeFogConfig "$cbt_out" "$cbt_token"
 GENSCRIPT
     # Names (never values) of the user constants that are non-empty once
-    # Config is constructed.
+    # Config is constructed. node=schema, so the constants the constructor
+    # defines only for a schema run (TFTP_HOST, STORAGE_HOST, ...) count too.
     configNames() {
         sudo php -d display_errors=0 -r '
             try {
+                $node = "schema";
                 require $argv[1];
                 new Config();
                 $u = get_defined_constants(true)["user"] ?? [];
@@ -469,7 +471,7 @@ GENSCRIPT
     done
     if [[ -n ${lost// /} ]]; then
         sudo rm -f "$tmp"
-        echo "config: generated config would empty ${lost% } -- keeping the current config" >&2
+        echo "config: generated config would leave ${lost% } empty or not defined -- keeping the current config" >&2
         return 2
     fi
     sudo mv -f "$tmp" "$dest"
@@ -850,7 +852,7 @@ deploySchema() {
     # BEGIN token-read
     # new Config() first: a generated config defines the token in its
     # constructor, an older one at file level; this reads both.
-    if ! FOG_TOKEN=$(sudo php -r '
+    if ! FOG_TOKEN=$(sudo php -d display_errors=0 -r '
             require $argv[1];
             new Config();
             echo defined("FOG_SCHEMA_INSTALL_TOKEN") ? FOG_SCHEMA_INSTALL_TOKEN : "";

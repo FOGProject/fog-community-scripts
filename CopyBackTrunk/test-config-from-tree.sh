@@ -324,7 +324,7 @@ casedone
 # one would not. The deployed config stays; the run does not exit; with a copy
 # available (8b) the copy is installed instead.
 DEPLOYED=$(deployed_config "define('FIXTURE_KEEP', 'kept');") run_case guard
-grep -q "^config: generated config would empty FIXTURE_KEEP -- keeping the current config\$" "$work/guard/out.txt" \
+grep -q "^config: generated config would leave FIXTURE_KEEP empty or not defined -- keeping the current config\$" "$work/guard/out.txt" \
     || note "guard: missing the refusal line: $(out_of guard)"
 [[ $(phpconst "$(installed guard)" DATABASE_NAME) == oldname ]] \
     || note "guard: the deployed config was replaced"
@@ -336,6 +336,15 @@ DEPLOYED=$(deployed_config "define('FIXTURE_KEEP', 'kept');") FOGDIR_COPY=1 run_
 grep -q 'default template' "$(installed guard-copy)" \
     || note "guard-copy: expected the copy to be installed after the guard tripped"
 [[ $(rc_of guard-copy) -eq 0 ]] || note "guard-copy: exited $(rc_of guard-copy)"
+casedone
+
+# 8c. The guard also sees a constant the constructor defines only for a
+# schema run, as the real template does for TFTP_HOST and the rest.
+DEPLOYED=$(deployed_config "if (\$node == 'schema') { define('FIXTURE_SCHEMA_ONLY', 'kept'); }") run_case guard-schema
+grep -q "would leave FIXTURE_SCHEMA_ONLY empty or not defined" "$work/guard-schema/out.txt" \
+    || note "guard-schema: a schema-only constant was not checked: $(out_of guard-schema)"
+[[ $(phpconst "$(installed guard-schema)" DATABASE_NAME) == oldname ]] \
+    || note "guard-schema: the deployed config was replaced"
 casedone
 
 # 9. deploySchema's reader sees a token a generated config defines in its
