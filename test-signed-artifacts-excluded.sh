@@ -51,6 +51,7 @@ signed=(
     service/ipxe/init.xz
     service/ipxe/mt86plus_x86_64
     service/ipxe/mt86plus_i586
+    service/ipxe/wimboot
     service/localboot/fog-esp-x86_64.zip
 )
 must_cross=(
