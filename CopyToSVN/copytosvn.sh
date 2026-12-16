@@ -167,6 +167,8 @@ excludes=(
     # Memtest86+ (fogproject #321): tracked upstream binaries that installfog.sh
     # countersigns in place with the kernels, so the same rule as refind*.efi.
     --exclude='service/ipxe/mt86plus_*'
+    # wimboot (fogproject #2914): the same rule as Memtest86+.
+    --exclude='service/ipxe/wimboot'
     # ESP archives downloaded by the installer. Gitignored (*.zip), so they
     # would never be committed -- but pulling ~20MB of them into the checkout
     # on every run is pure noise.
