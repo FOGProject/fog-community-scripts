@@ -11,10 +11,16 @@
   and keeps the install token from the config that is deployed now. It makes a
   new token only when none is deployed. It prints
   `config: generated from <tree> (writeFogConfig)`.
-  * `tftpdirdst` is not in `.fogsettings`: set it in the environment to fill
-    `TFTP_ROOT_DIR`. `snapindir` and `storageLocationCapture` default to
-    `<fogprogramdir>/snapins` and `<image share>/dev`. These values only matter
-    on a first schema install.
+  * `TFTP_ROOT_DIR`, `SNAPINDIR` and `STORAGE_DATADIR_CAPTURE` are not in
+    `.fogsettings`. The script keeps them from the config that is deployed now.
+    With no deployed config, they default to `/tftpboot`,
+    `<fogprogramdir>/snapins` and `<image share>/dev`.
+  * Before it swaps the file in, the script checks it with `php -l`. If a
+    constant that the deployed config sets would be empty or not defined, the
+    script keeps the deployed config and names the constants.
+  * **The generation runs the tree's `lib/common/functions.sh` as root.** Before
+    you deploy someone else's branch, read their changes to that file, or name a
+    `configpath` to get the copy behavior.
   * An older tree, or a `configpath` you name, gets the old behavior: the script
     copies that file. For an older tree it warns that the copy may lag the
     installer template.
