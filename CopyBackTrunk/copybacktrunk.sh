@@ -135,6 +135,14 @@ else
     webroot=${webroot:-/var/www/fog}
     weblink=""
 fi
+# rsync refuses a destination that is a symlink owned by another user, and
+# /var/www/fog is often a link to /var/www/html/fog. Deploy to the real folder.
+if [[ -L $webroot ]]; then
+    webroot=$(readlink -f "$webroot") || {
+        echo "The webroot link does not lead to a folder. Set webroot= and re-run." >&2
+        exit 1
+    }
+fi
 
 # config.class.php is generated at install time and is NOT in git, so it has to
 # be kept outside the checkout and copied back in after every deploy.
@@ -319,6 +327,14 @@ fi
 
 sudo rsync -a --no-links -heP --delete "${excludes[@]}" \
     "$path/packages/web/" "$webroot"
+# Stop on a failed copy. The steps below replace the config and restart the
+# services, which takes a working site down when the code did not arrive.
+# 24 means a source file vanished during the copy, which is harmless.
+rsyncstatus=$?
+if [[ $rsyncstatus -ne 0 && $rsyncstatus -ne 24 ]]; then
+    echo "rsync failed (exit ${rsyncstatus}). The config and the services are not changed. Fix the cause and re-run." >&2
+    exit 1
+fi
 
 # maintenance/ stays. It used to be the installer's holding page and was
 # removed here. Since FOGProject/fogproject#2529 it holds the command-line
