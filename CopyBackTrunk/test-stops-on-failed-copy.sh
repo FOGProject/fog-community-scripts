@@ -37,4 +37,7 @@ run 24
 check 'a vanished source file does not stop the deploy' "$([[ $after -gt 0 ]] && echo yes)" yes
 run 0
 check 'a good copy goes on' "$([[ $after -gt 0 ]] && echo yes)" yes
+for f in service/ipxe/arm_dtbs.tar.gz client/FOGService.msi client/SmartInstaller.exe; do
+    check "the deploy keeps $f" "$(grep -c -- "--exclude=$f " "$tmp/calls")" 1
+done
 exit $fail
