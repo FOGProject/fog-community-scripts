@@ -247,6 +247,12 @@ excludes=(
     --exclude='service/ipxe/init*.xz'
     --exclude='service/ipxe/arm_Image*'
     --exclude='service/ipxe/arm_init.cpio.gz'
+    # The other files the installer downloads: the ARM device trees and the
+    # legacy client installers. A checkout has none of them, so --delete
+    # removed them, and client downloads then answered 404.
+    --exclude='service/ipxe/arm_dtbs.tar.gz'
+    --exclude='client/FOGService.msi'
+    --exclude='client/SmartInstaller.exe'
     # _resignKernels' pre-signature snapshots of the above.
     --exclude='*.unsigned'
     # rEFInd, and this is the direction that BREAKS BOOTING. Unlike the
