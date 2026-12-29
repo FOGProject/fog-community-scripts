@@ -268,6 +268,9 @@ excludes=(
     --exclude='service/ipxe/mt86plus_*'
     # wimboot (fogproject #2914): the same rule as Memtest86+.
     --exclude='service/ipxe/wimboot'
+    # The fwupd helper (fogproject #3742), downloaded and signed by
+    # installfog.sh. The checkout has none, so --delete would remove it.
+    --exclude='service/ipxe/firmware/'
     # Installer-downloaded ESP archives; gitignored, so the checkout has
     # nothing to deploy and syncing would only delete the server's.
     --exclude='service/localboot/'
